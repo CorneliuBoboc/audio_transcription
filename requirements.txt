@@ -1,6 +1,6 @@
 # Audio Transcription Tool Requirements
 # Core transcription library
-openai-whisper>=20231117
+faster-whisper
 
 # Additional dependencies that might be needed
 torch>=1.10.0
