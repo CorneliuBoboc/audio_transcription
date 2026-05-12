@@ -1,28 +1,35 @@
 #!/usr/bin/env python3
 """
 Audio Transcription Tool
-A simple tool to transcribe MP3 files using OpenAI's Whisper model.
+A simple tool to transcribe MP3 files using Faster-Whisper (optimized Whisper).
 """
 
 import os
 import sys
-import whisper
 import traceback
 from pathlib import Path
+from faster_whisper import WhisperModel
 
 # Global variable to store the current model
 current_model = None
 current_model_size = None
 
+# Valid language codes for Faster-Whisper
+VALID_LANGUAGES = [
+    'auto', 'en', 'ro', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ja', 'ko', 'zh'
+]
+
 def load_whisper_model(model_size):
     """Load or switch the Whisper model"""
     global current_model, current_model_size
     
-    # Only load if different from current model
     if current_model is None or current_model_size != model_size:
         print(f"Loading Whisper model: {model_size}")
         try:
-            current_model = whisper.load_model(model_size)
+            # Faster-Whisper uses compute_type for optimization
+            # "int8" is a good default for GPU; use "int8_float16" for better GPU performance
+            # or "int8" for CPU/GPU compatibility
+            current_model = WhisperModel(model_size, device="cuda", compute_type="int8_float16")
             current_model_size = model_size
             print(f"✅ Successfully loaded {model_size} model")
         except Exception as e:
@@ -31,31 +38,22 @@ def load_whisper_model(model_size):
     return current_model
 
 def check_whisper_installation():
-    """Check if Whisper is properly installed and working"""
+    """Check if Faster-Whisper is properly installed and working"""
     try:
-        import whisper
-        print(f"Whisper version: {whisper.__version__}")
+        from faster_whisper import WhisperModel
+        print("✅ Faster-Whisper library found")
         
-        # Test if load_model function exists
-        if not hasattr(whisper, 'load_model'):
-            raise AttributeError("whisper module doesn't have load_model function")
-        
-        # Try to load the smallest model as a test
-        print("Testing Whisper installation...")
-        test_model = whisper.load_model("tiny")
-        print("✅ Whisper is working correctly")
+        print("Testing Faster-Whisper installation...")
+        test_model = WhisperModel("tiny", device="cpu", compute_type="int8")
+        print("✅ Faster-Whisper is working correctly")
         return True
         
     except ImportError:
-        print("❌ Whisper is not installed")
-        print("Install with: pip install openai-whisper")
-        return False
-    except AttributeError as e:
-        print(f"❌ Whisper installation issue: {e}")
-        print("Try reinstalling: pip uninstall openai-whisper && pip install openai-whisper")
+        print("❌ Faster-Whisper is not installed")
+        print("Install with: pip install faster-whisper")
         return False
     except Exception as e:
-        print(f"❌ Whisper test failed: {e}")
+        print(f"❌ Faster-Whisper test failed: {e}")
         print("This might be due to:")
         print("1. Missing FFmpeg - install from https://ffmpeg.org/")
         print("2. Insufficient disk space for model download")
@@ -75,7 +73,6 @@ def validate_audio_file(file_path):
     if not path.is_file():
         raise Exception(f"Path is not a file: {file_path}")
     
-    # Check file extension
     valid_extensions = ['.mp3', '.wav', '.m4a', '.flac', '.ogg', '.aac']
     if path.suffix.lower() not in valid_extensions:
         raise Exception(f"Unsupported file format: {path.suffix}. Supported formats: {', '.join(valid_extensions)}")
@@ -83,22 +80,12 @@ def validate_audio_file(file_path):
     return str(path.absolute())
 
 def transcribe_audio(audio_file_path, model_size, language):
-    """Transcribe audio file using Whisper"""
+    """Transcribe audio file using Faster-Whisper"""
     if not audio_file_path or not os.path.exists(audio_file_path):
         raise Exception("No valid audio file found")
     
     try:
-        # Load the appropriate model
         model = load_whisper_model(model_size)
-        
-        # Set transcription options based on language selection
-        options = {
-            'fp16': False,  # Disable half precision for better compatibility
-            'verbose': False
-        }
-        
-        if language and language != "auto":
-            options["language"] = language
         
         print(f"Transcribing audio using {model_size} model...")
         if language and language != "auto":
@@ -106,15 +93,28 @@ def transcribe_audio(audio_file_path, model_size, language):
         else:
             print("Auto-detecting language...")
         
-        # Transcribe with the selected options
-        result = model.transcribe(audio_file_path, **options)
+        # Faster-Whisper API: transcribe() returns segments iterator
+        # language=None means auto-detect
+        lang_param = None if (not language or language == "auto") else language
+        
+        segments, info = model.transcribe(
+            audio_file_path,
+            language=lang_param,
+            beam_size=5  # Default beam size for good accuracy
+        )
         
         # Print detected language if auto-detect was used
-        if not language or language == "auto":
-            detected_lang = result.get("language", "unknown")
-            print(f"Detected language: {detected_lang}")
+        detected_lang = info.language
+        print(f"Detected language: {detected_lang}")
+        print(f"Language probability: {info.language_probability:.2%}")
         
-        return result["text"]
+        # Collect all segments into final text
+        full_text = []
+        for segment in segments:
+            full_text.append(segment.text)
+        
+        return " ".join(full_text)
+        
     except Exception as e:
         print(f"Transcription error details: {traceback.format_exc()}")
         raise Exception(f"Transcription failed: {str(e)}")
@@ -131,7 +131,6 @@ def get_user_input():
             print("Please enter a valid file path")
             continue
         
-        # Remove quotes if present
         file_path = file_path.strip('"\'')
         
         try:
@@ -158,7 +157,7 @@ def get_user_input():
         print("- zh: Chinese")
         
         language = input("Enter language code (auto/en/ro/es/fr/de/it/pt/ru/ja/ko/zh): ").strip().lower()
-        if language in ['auto', 'en', 'ro', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ja', 'ko', 'zh']:
+        if language in VALID_LANGUAGES:
             break
         else:
             print("Please enter a valid language code")
@@ -175,7 +174,6 @@ def get_user_input():
         choice = input("Select model (1-5) or press Enter for auto-selection: ").strip()
         
         if choice == '':
-            # Auto-select based on language
             if language == 'en':
                 model_size = 'base'
                 print(f"Auto-selected 'base' model for English")
@@ -210,9 +208,8 @@ def check_dependencies():
     """Check if all required dependencies are available"""
     missing = []
     
-    # Check Whisper specifically
     if not check_whisper_installation():
-        missing.append("openai-whisper")
+        missing.append("faster-whisper")
     
     if missing:
         print("❌ Missing or broken dependencies:")
@@ -227,11 +224,9 @@ def check_dependencies():
 def main():
     """Main interactive function"""
     try:
-        # Check dependencies first
         if not check_dependencies():
             sys.exit(1)
         
-        # Get user input
         file_path, language, model_size = get_user_input()
         
         print("\n" + "=" * 50)
@@ -242,22 +237,18 @@ def main():
         print(f"Model: {model_size}")
         print()
         
-        # Get file info
-        file_size = os.path.getsize(file_path) / (1024 * 1024)  # Size in MB
+        file_size = os.path.getsize(file_path) / (1024 * 1024)
         print(f"📁 File size: {file_size:.2f} MB")
         
-        # Transcribe
         print("🎯 Starting transcription...")
         transcription = transcribe_audio(file_path, model_size, language)
         
-        # Display results
         print("\n" + "=" * 50)
         print("TRANSCRIPTION COMPLETE")
         print("=" * 50)
         print(transcription)
         print("\n" + "=" * 50)
         
-        # Save transcription to file
         save_transcription(transcription, file_path)
         
         print("\n✅ Process completed successfully!")
